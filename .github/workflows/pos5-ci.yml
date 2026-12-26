@@ -1,0 +1,223 @@
+﻿name: pos5-integrity-ci
+
+on:
+  pull_request:
+    paths:
+      - "passwords.csv"
+      - "pos5_model_data.json"
+      - "pw_pos5_model.py"
+      - "check_pos5_ci.py"
+      - "test_pw_pos5_model.py"
+      - "verify_pos5_workflow.ps1"
+      - ".github/workflows/pos5-ci.yml"
+  workflow_dispatch:
+
+concurrency:
+  group: pos5-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify-pos5:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: .
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+
+      - name: Verify pos5 workflow integrity
+        shell: bash
+        run: |
+          python - <<'PY'
+          import re
+          import sys
+          from pathlib import Path
+
+          wf_path = Path(".github/workflows/pos5-ci.yml")
+          if not wf_path.is_file():
+              print(f"[FAIL] Workflow file not found: {wf_path}", file=sys.stderr)
+              sys.exit(1)
+
+          raw = wf_path.read_text(encoding="utf-8-sig")
+          failures = []
+
+          for key in ("name", "on", "jobs"):
+              if not re.search(rf"(?m)^{re.escape(key)}:", raw):
+                  failures.append(f"Missing top-level key: '{key}'")
+
+          if not re.search(r"(?m)^\s+runs-on:\s*\S+", raw):
+              failures.append("Missing 'runs-on' in job definition")
+          if not re.search(r"(?m)^\s+steps:\s*$", raw):
+              failures.append("Missing 'steps:' in job definition")
+
+          if "test_pw_pos5_model.py" not in raw:
+              failures.append("Missing 'test_pw_pos5_model.py' execution")
+          if not re.search(r"check_pos5_ci\.py\s+passwords\.csv", raw):
+              failures.append("Missing 'check_pos5_ci.py passwords.csv' execution")
+          if "GITHUB_STEP_SUMMARY" not in raw:
+              failures.append("Missing GITHUB_STEP_SUMMARY step")
+
+          wd_match = re.search(r"(?m)^\s*working-directory:\s*(.+?)\s*$", raw)
+          work_dir = wd_match.group(1).strip().strip('"').strip("'") if wd_match else ""
+
+          art_match = re.search(r"(?m)^\s*path:\s*(.+?)\s*$", raw)
+          artifact_path = art_match.group(1).strip().strip('"').strip("'") if art_match else ""
+
+          if not artifact_path:
+              failures.append("Missing artifact 'path:' in upload-artifact step")
+          else:
+              norm_wd = work_dir.strip("./").strip("/")
+              norm_art = artifact_path.strip("./").strip("/")
+              if norm_wd and not norm_art.lower().startswith(f"{norm_wd.lower()}/"):
+                  failures.append(
+                      f"Artifact path mismatch: working-directory='{work_dir}' vs path='{artifact_path}'"
+                  )
+
+          effective_dir = Path(work_dir) if work_dir else Path(".")
+          required_files = [
+              "pw_pos5_model.py",
+              "pos5_model_data.json",
+              "check_pos5_ci.py",
+              "test_pw_pos5_model.py",
+              "passwords.csv",
+          ]
+          for fname in required_files:
+              if not (effective_dir / fname).is_file():
+                  failures.append(f"Expected file not found under '{effective_dir}': {fname}")
+
+          print(f"work-dir : {work_dir or '<root>'}")
+          print(f"artifact : {artifact_path or '<missing>'}")
+          if failures:
+              for f in failures:
+                  print(f"[FAIL] {f}", file=sys.stderr)
+              sys.exit(1)
+          print("[PASS] pos5-ci.yml self-check succeeded")
+          PY
+
+      - name: Run unit and regression tests
+        run: python -m unittest -v test_pw_pos5_model.py
+
+      - name: Run strict pos5 CI check with audit
+        run: python check_pos5_ci.py passwords.csv --strict-blocks --strict-audit --no-color
+
+      - name: Export JSON report for diagnostics
+        if: always()
+        run: |
+          set +e
+          python check_pos5_ci.py passwords.csv --strict-blocks --strict-audit --json > pos5_report.json
+          exit 0
+
+      - name: Write pos5 summary to GitHub Step Summary
+        if: always()
+        shell: bash
+        run: |
+          python - <<'PY'
+          import json
+          import os
+          from pathlib import Path
+
+          summary_path = os.environ.get("GITHUB_STEP_SUMMARY")
+          report_path = Path("pos5_report.json")
+
+          if not summary_path:
+              raise SystemExit(0)
+
+          if not report_path.is_file():
+              Path(summary_path).write_text(
+                  "## pos5 CI Report\n\n`pos5_report.json` was not generated.\n",
+                  encoding="utf-8",
+              )
+              raise SystemExit(0)
+
+          try:
+              data = json.loads(report_path.read_text(encoding="utf-8-sig"))
+          except Exception as exc:
+              Path(summary_path).write_text(
+                  f"## pos5 CI Report\n\nFailed to parse `pos5_report.json`: `{exc}`\n",
+                  encoding="utf-8",
+              )
+              raise SystemExit(0)
+
+          ok = bool(data.get("ok"))
+          badge = "PASS" if ok else "FAIL"
+          exact_rows = data.get("exact_rows", 0)
+          eval_rows = data.get("eval_rows", 0)
+          exact_blocks = data.get("exact_blocks", 0)
+          blocks_total = data.get("blocks_total", 0)
+          mismatches = data.get("mismatches") or []
+          block_diffs = data.get("block_diffs") or []
+          rules = data.get("rule_counts") or {}
+          audit = data.get("audit") or {}
+
+          lines = [
+              f"## pos5 CI Report — **{badge}**",
+              "",
+              "| Metric | Result | Notes |",
+              "| :--- | :---: | :--- |",
+              f"| rows | `{exact_rows}/{eval_rows}` | mismatches={len(mismatches)} |",
+              f"| blocks | `{exact_blocks}/{blocks_total}` | diff_blocks={len(block_diffs)} |",
+              f"| strict_blocks | `{bool(data.get('strict_blocks'))}` | csv=`{data.get('csv', 'passwords.csv')}` |",
+          ]
+
+          if audit:
+              audit_ok = "OK" if audit.get("ok") else "FAIL"
+              unknown_cnt = len(audit.get("unknown_chars") or [])
+              short_cnt = len(audit.get("short_passwords") or [])
+              cross_cnt = len(audit.get("lane_crossings") or [])
+              term_cnt = audit.get("term_rows_count", 0)
+              lines.extend([
+                  "",
+                  f"### Pre-Audit — **{audit_ok}**",
+                  "",
+                  "| Check | Count |",
+                  "| :--- | ---: |",
+                  f"| unknown_chars | {unknown_cnt} |",
+                  f"| short_passwords | {short_cnt} |",
+                  f"| lane_crossings | {cross_cnt} |",
+                  f"| term_p5_rows | {term_cnt} |",
+              ])
+
+          lines.extend([
+              "",
+              "### Rules",
+              "",
+              "| Rule | Count |",
+              "| :--- | ---: |",
+          ])
+          for rule_name, count in sorted(rules.items()):
+              lines.append(f"| `{rule_name}` | {count} |")
+
+          if mismatches:
+              lines.extend([
+                  "",
+                  "### First Mismatches (up to 10)",
+                  "",
+                  "| Line | Block | p4 | pw | Actual | Predicted | Rule |",
+                  "| ---: | :---: | :---: | :--- | :--- | :--- | :--- |",
+              ])
+              for m in mismatches[:10]:
+                  lines.append(
+                      f"| {m.get('line')} | b#{m.get('b_idx')} | `{m.get('p4')}` | "
+                      f"`{m.get('pw')}` | `{m.get('act_p5')}({m.get('act_r5')})` | "
+                      f"`{m.get('pred_p5')}({m.get('pred_r5')})` | `{m.get('rule')}` |"
+                  )
+
+          with open(summary_path, "a", encoding="utf-8") as f:
+              f.write("\n".join(lines) + "\n")
+          PY
+
+      - name: Upload pos5 CI report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: pos5-ci-report
+          path: pos5_report.json
+          if-no-files-found: ignore
