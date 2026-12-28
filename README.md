@@ -51,3 +51,15 @@ py .\check_pos5_ci.py .\passwords.csv --strict-blocks --strict-audit --no-color
 - **用途の限定**: `pw_pos5_model.py` および `check_pos5_ci.py` は既存データの `pos5` 遷移整合を監査する CI/解析ツールです。未検証文字列を実機へ入力する目的では使用しないでください。
 - **候補テストの隔離**: 差し替え実験や新規行の挙動確認は `passwords.csv` を直接編集せず、一時 CSV（検証後は削除）で行ってください。
 - **追記・更新時の確認**: `passwords.csv` を更新した際は、`check_pos5_ci.py --strict-blocks --strict-audit --no-color` と `git status -s` で差分と作業ツリーのクリーンさを確認してから PR を作成してください。
+@'
+
+## pos5 検証結果と差分内訳（解析メモ）
+
+- **対象データ**: `passwords.csv`（全497行 / 61ブロック）
+- **監査対象（`eval_rows`）**: 420行（差分 **77行** の内訳）
+  - ブロック先頭行（`k = 0`、比較元 `prev` なし）: **61行**（`497 - 61 = 436`）
+  - 終端レーン `T` の `r5 = None` 行: **16行**（`I: 0`, `K: 0`, `T: 16` → `436 - 16 = 420`）
+- **検証結果**: `61/61` ブロック一致、`420/420` 遷移一致、`mismatches = 0`
+  - ルール内訳: `base: 403`, `reentry: 12`, `post_reentry_push30: 3`, `post_reentry_hold_bu: 1`, `end30_clamp: 1`
+- **位置づけ**: `pw_pos5_model.py` は `pos5` 遷移の整合・回帰確認用であり、チェックサムや他桁の仕様を網羅する新規パスワード生成器ではない
+'@ | Add-Content -Path .\README.md -Encoding utf8
