@@ -5,14 +5,14 @@
 ## 必須ファイル構成
 
 | ファイル | 役割 |
-| :--- | :--- |
-| `.github/workflows/pos5-ci.yml` | PR / 手動実行用 CI（自己検証・テスト・厳格監査・Step Summary・Artifact 出力） |
-| `passwords.csv` | 検証対象の元データ |
-| `pos5_model_data.json` | レーン定義（`I` / `K`）・`reentry_target_rank` 外部データ |
+| --- | --- |
+| `.github/workflows/pos5-ci.yml` | PR / 手動実行用CI（自己検証・テスト・監査・ステップサマリー・アーティファクト出力） |
+| `passwords.csv` | 元データ |
+| `pos5_model_data.json` | レーン定義（I / K）・`reentry_target_rank` 外部データ |
 | `pw_pos5_model.py` | モデル本体（`load_model_data()` / `validate_csv()` / `generate_pos5_seq()`） |
-| `check_pos5_ci.py` | 事前監査（`audit_csv()`）・整合チェック・JSON レポート出力 |
-| `test_pw_pos5_model.py` | 単体・回帰テスト（5テスト） |
-| `verify_pos5_workflow.ps1` | ローカル用ワークフロー整合チェッカー |
+| `check_pos5_ci.py` | 事前監査（`audit_csv()`）・統合チェック・JSONレポート出力 |
+| `test_pw_pos5_model.py` | 回帰テスト（5テスト） |
+| `verify_pos5_workflow.ps1` | ローカル用ワークフロー統合チェッカ |
 
 ## ローカル検証コマンド（PowerShell）
 
